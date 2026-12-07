@@ -23,7 +23,7 @@ on:
         value: ${{ jobs.binary.outputs.artifact }}
 
 env:
-  WORKFLOWS_REF: v7
+  WORKFLOWS_REF: v9
   PIETOOLCHAIN_HOST_VERSION: '0.3.3'
   PIETOOLCHAIN_HOST_SHA256: ecdbb6d18a988d13dfcd9724c1afd44894bedc07bb0187e2c98325170ed74fb1
   PIETOOLCHAIN_SDK_VERSION: '0.3.6'

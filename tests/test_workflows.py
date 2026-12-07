@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 The Blueberry Pie OS Authors
 import os
+import re
 import shlex
 import subprocess
 
@@ -116,3 +117,40 @@ def test_binary_job_checks_out_only_workflow_tools():
     assert 'git' in shlex.split(install)
     assert binary.index(action) < binary.index('name: Build dependencies')
     assert 'raw.githubusercontent.com' not in binary
+
+
+@pytest.mark.skipif(os.environ.get('GITHUB_ACTIONS') != 'true' and not os.environ.get('PIE_TEST_TAGS'),
+                    reason='needs the release tags; CI fetches them')
+def test_workflows_ref_names_the_tag_with_these_tools():
+    root = TOOLS.parent
+
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=root, check=True,
+                              text=True, capture_output=True).stdout.strip()
+
+    workflow = (root / '.github/workflows/build.yml').read_text()
+    ref = re.search(r'^  WORKFLOWS_REF: (\S+)$', workflow, re.M).group(1)
+    tagged = git('tag', '--points-at', 'HEAD', '--list', 'v[0-9]*').split()
+    if tagged:
+        assert ref in tagged, 'WORKFLOWS_REF is %s on a commit tagged %s' % (ref, ' '.join(tagged))
+        return
+    tags = git('tag', '--merged', 'HEAD', '--sort=-v:refname', '--list', 'v[0-9]*').split()
+    assert tags, 'no release tags in this checkout'
+    newest = tags[0]
+    following = 'v%d' % (int(re.match(r'v(\d+)', newest).group(1)) + 1)
+    unref = re.compile(r'^  WORKFLOWS_REF: .*$', re.M)
+
+    def shown(rev, path):
+        out = subprocess.run(['git', 'show', '%s:%s' % (rev, path)], cwd=root,
+                             text=True, capture_output=True)
+        return unref.sub('', out.stdout) if out.returncode == 0 else None
+
+    same = subprocess.run(['git', 'diff', '--quiet', newest, 'HEAD', '--', 'tools'],
+                          cwd=root).returncode == 0
+    for name in ('build.yml', 'attest.yml', 'release.yml'):
+        path = '.github/workflows/' + name
+        same = same and shown(newest, path) == shown('HEAD', path)
+    assert ref == following or (same and ref == newest), \
+        'WORKFLOWS_REF is %s; the tools and workflows %s %s, so it must be %s' % (
+            ref, 'match' if same else 'differ from', newest,
+            '%s or %s' % (newest, following) if same else following)

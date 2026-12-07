@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v4
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v9
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v4
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v9
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v4
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v9
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -124,7 +124,7 @@ A port whose Build-Depends name other ports' `-dev` packages passes the
 ports' apt repository to its `build` job:
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v4
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v9
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
@@ -190,15 +190,26 @@ library and its `-dev` package.
 The host tools are released on blueberrypieos/pietoolchain-host, as
 `pietoolchain-host_VERSION_amd64.deb`. The SDK is released on
 blueberrypieos/pietoolchain, as `pietoolchain-sdk_VERSION_all.deb`. A tag is
-the version (`0.3.0`). To move to a new release, update
-`PIETOOLCHAIN_HOST_VERSION` or `PIETOOLCHAIN_SDK_VERSION` and the matching
-SHA-256s in `build.yml` (the release assets'), update the same pins in
-`tools/root-recipe/recipe.json`, set `WORKFLOWS_REF` in
-`build.yml` to the next version (`v1.1`, `v2`, ...), merge the change, and
-tag that commit with that version. A packaging
-repository that needs the new toolchain moves to the new tag and raises its
-`Build-Depends` on pietoolchain-host or pietoolchain-sdk. The others can
-stay on the tag they use.
+the version (`0.3.0`). To move to a new release:
+
+1. Update `PIETOOLCHAIN_HOST_VERSION` or `PIETOOLCHAIN_SDK_VERSION` in
+   `build.yml`, with the release asset's SHA-256.
+2. Update the same pins in `tools/root-recipe/recipe.json`.
+3. Set `WORKFLOWS_REF` in `build.yml` to the next version, as
+   [Changing the tools](#changing-the-tools) says.
+4. Merge the change, and tag that commit with that version.
+
+A packaging repository that needs the new toolchain moves to the new tag and
+raises its `Build-Depends` on pietoolchain-host or pietoolchain-sdk. The others
+can stay on the tag they use.
+
+## Changing the tools
+
+CI takes its tools from the tag `WORKFLOWS_REF` names. A change under `tools/`,
+or to `build.yml`, `attest.yml` or `release.yml`, sets `WORKFLOWS_REF` to the
+version after the newest tag. Versions are whole numbers: after `v8` comes
+`v9`. Later changes before that tag keep it. A tagged commit names its own tag.
+The tests check this against the tags.
 
 ## Proof tools
 
@@ -225,7 +236,8 @@ points start with bash -p and set their own environment.
 Only `pie-clean-matrix-cases` is copied into a chroot. It is standalone.
 
 Run `pytest-3` from this checkout. Tests need python3-pytest and
-python3-debian. The push and pull request workflow also checks shell syntax
+python3-debian. Set `PIE_TEST_TAGS=1` to check `WORKFLOWS_REF` against the
+release tags. That needs the tags in the checkout. CI sets it up itself. The push and pull request workflow also checks shell syntax
 and shellcheck errors.
 
 Run `pytest-3 tests/test_sdk_parity.py --pietoolchain=/path/to/pietoolchain`
