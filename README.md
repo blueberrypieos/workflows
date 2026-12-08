@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v9
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v10
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v9
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v10
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v9
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v10
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -124,7 +124,7 @@ A port whose Build-Depends name other ports' `-dev` packages passes the
 ports' apt repository to its `build` job:
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v9
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v10
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
