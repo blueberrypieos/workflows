@@ -23,7 +23,7 @@ on:
         value: ${{ jobs.binary.outputs.artifact }}
 
 env:
-  WORKFLOWS_REF: v9
+  WORKFLOWS_REF: v10
   PIETOOLCHAIN_HOST_VERSION: '0.3.3'
   PIETOOLCHAIN_HOST_SHA256: ecdbb6d18a988d13dfcd9724c1afd44894bedc07bb0187e2c98325170ed74fb1
   PIETOOLCHAIN_SDK_VERSION: '0.3.6'
@@ -118,6 +118,16 @@ jobs:
     steps:
       - name: Host packages
         run: |
+          printf '%s\n' \
+            'Types: deb' \
+            'URIs: http://azure.archive.ubuntu.com/ubuntu/' \
+            'Suites: resolute resolute-updates resolute-backports resolute-security' \
+            'Components: main universe restricted multiverse' \
+            'Architectures: amd64' \
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+            > /etc/apt/sources.list.d/ubuntu.sources
+          rm -f /etc/apt/sources.list
+          printf 'Acquire::Retries "3";\n' > /etc/apt/apt.conf.d/80-retries
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl gnupg git dpkg-dev build-essential devscripts
