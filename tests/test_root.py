@@ -199,7 +199,7 @@ def test_recipe_contains_required_tooling_and_archives():
         assert name in pins
     assert pins['mount'] == pins['util-linux']
     assert 'pietoolchain' not in pins
-    assert pins['pietoolchain-host'] == '0.3.4'
+    assert pins['pietoolchain-host'] == '0.3.5'
     assert pins['pietoolchain-sdk'] == '0.3.6'
     command = root.bootstrap_command(recipe, Path('/var/tmp/root-stage'))
     for line in command:
