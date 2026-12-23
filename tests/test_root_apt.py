@@ -61,7 +61,10 @@ def apt(tmp_path):
     ubuntu, pie = tmp_path / 'ubuntu', tmp_path / 'pie'
     for suite in ('resolute', 'resolute-updates', 'resolute-security'):
         publish(ubuntu, 'Ubuntu', suite, ['main', 'universe'], 'amd64',
-                paragraph('cmake', '4.2', content=b'U') + paragraph('apt', '3.2') if suite == 'resolute' else '')
+                paragraph('cmake', '4.2', content=b'U') + paragraph('apt', '3.2')
+                + paragraph('ca-certificates', '20270101', 'Depends: openssl\n', arch='all')
+                + paragraph('icon-theme', '0.18-2', arch='all')
+                + paragraph('ubuntu-fonts', '9', 'Provides: font-pack\n', arch='all') if suite == 'resolute' else '')
     publish(pie, 'Other', 'resolute', ['main'], 'amd64',
             paragraph('qt6-host', '6.12.1', 'Multi-Arch: foreign\nDepends: cmake\nProvides: host-tool (= 12)\n')
             + paragraph('qt6-host', '6.12.0') + paragraph('pie-only', '1')
@@ -70,7 +73,11 @@ def apt(tmp_path):
             + paragraph('pietoolchain-host', '99', 'Depends: cmake\n') + paragraph('pietoolchain-sdk', '99', arch='all'),
             codename='stable')
     publish(pie, 'PIE', 'blueberry-pie-os', ['core', 'community', 'extra'], 'darwin-arm64',
-            paragraph('zlib-dev', '1.4', arch='darwin-arm64'), codename='blueberry-pie-os')
+            paragraph('zlib-dev', '1.4', arch='darwin-arm64')
+            + paragraph('ca-certificates', '20260816', arch='darwin-arm64')
+            + paragraph('icon-theme', '0.18+ds1-1', arch='darwin-arm64') + paragraph('cmake', '98')
+            + paragraph('libgui', '1', 'Depends: ca-certificates, icon-theme (>= 0.18+ds1-1)\n', arch='darwin-arm64'),
+            codename='blueberry-pie-os')
     (ubuntu / 'cmake.deb').write_bytes(b'U')
     (pie / 'cmake.deb').write_bytes(b'P')
     top = tmp_path / 'root'
@@ -120,6 +127,18 @@ def test_a_port_gets_any_host_package_that_it_names(apt):
     assert simulated(apt, 'satisfy', 'cmake') == [('cmake', '4.2')]
     assert simulated(apt, 'dist-upgrade') == []
     assert apt('apt-get', '-s', 'satisfy', 'cmake (>= 99)', check=False).returncode != 0
+
+
+def test_the_target_gets_nothing_from_ubuntu(apt, tmp_path):
+    status = tmp_path / 'target-status'
+    status.write_text('')
+    target = ('-o', 'Dir::State::status=' + str(status), '-o', 'APT::Architecture=darwin-arm64',
+              '-o', 'APT::Architectures::=darwin-arm64')
+    assert simulated(apt, *target, 'satisfy', 'libgui') == [
+        ('ca-certificates', '20260816'), ('icon-theme', '0.18+ds1-1'), ('libgui', '1')]
+    for relation in ('font-pack', 'ubuntu-fonts'):
+        assert apt('apt-get', *target, '-s', 'satisfy', relation, check=False).returncode != 0
+    assert simulated(apt, 'satisfy', 'icon-theme, font-pack') == [('icon-theme', '0.18-2'), ('ubuntu-fonts', '9')]
 
 
 def test_the_toolchain_keeps_its_pinned_version(apt):

@@ -1,3 +1,7 @@
+Package: *:darwin-arm64
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
 Package: *
 Pin: release o=Ubuntu
 Pin-Priority: 900

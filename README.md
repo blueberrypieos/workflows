@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v12
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v13
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v12
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v13
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v12
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v13
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -125,7 +125,7 @@ A port that needs darwin-arm64 packages or PIE build tools passes the
 ports' apt repository to its `build` job.
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v12
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v13
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
@@ -148,9 +148,13 @@ for `pie-cross-deps`.
 
 A port names a PIE build tool in Build-Depends like any other package. CI
 and the recipe-built root use the same apt preferences,
-`tools/root-recipe/ports.pref`. If both archives have a package, Ubuntu's is
-used. `resolute main` supplies what Ubuntu does not have. The toolchain and
-the SDK keep the versions that the workflow and the recipe pin.
+`tools/root-recipe/ports.pref`. If both archives have a package for the build
+machine, Ubuntu's is used. `resolute main` supplies what Ubuntu does not have.
+For the target, apt never chooses a package from Ubuntu, also not an
+architecture-independent package of the same name. The two archives must not
+have the same version of such a package, because `pie-cross-deps` downloads
+by name and version. The toolchain and the SDK keep the versions that
+the workflow and the recipe pin.
 
 ## What a packaging repository contains
 
@@ -286,7 +290,8 @@ procps, strace and python3-debian. mmdebstrap first configures the essential
 packages, then installs the pinned include list. It registers darwin-arm64
 with dpkg. Device nodes are omitted. pie-trace binds the host's /dev before
 building. Ubuntu sources and the PIE `resolute` suite select amd64.
-`ports.pref` lets Ubuntu's packages win, while the root is made and after it.
+`ports.pref` prefers Ubuntu for the build machine and stops apt from choosing
+its packages for the target, while the root is made and after it.
 The PIE ports source selects darwin-arm64. The proof updates the indexes
 before pie-cross-deps resolves target build dependencies into its private
 cross-root. A failed update stops the proof.
