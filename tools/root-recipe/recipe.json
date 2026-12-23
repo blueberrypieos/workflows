@@ -53,8 +53,7 @@
       "architectures": [
         "amd64"
       ],
-      "keyring": "ports.gpg",
-      "bootstrap_only": true
+      "keyring": "ports.gpg"
     },
     {
       "uri": "https://blueberrypieos.com/apt",
@@ -74,6 +73,7 @@
     "ubuntu-archive-keyring.gpg": "keys/ubuntu-archive-keyring.gpg",
     "ports.gpg": "keys/ports.gpg"
   },
+  "preferences": "ports.pref",
   "packages": [
     {
       "package": "apt",

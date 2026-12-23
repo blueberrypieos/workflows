@@ -4,17 +4,17 @@ on:
     inputs:
       ports-repository:
         description: >-
-          The ports' apt repository (deb822 URIs and Suites, such as
-          "https://example.org/debian blueberry-pie-os"), for ports whose
-          Build-Depends name other ports' darwin-arm64 packages
+          The repository URI and suite for darwin-arm64 packages, such as
+          "https://example.org/debian blueberry-pie-os". The same URI must
+          serve resolute main for amd64 build tools.
         type: string
         default: ''
       ports-components:
-        description: The repository's components
+        description: The components of the darwin-arm64 suite
         type: string
         default: 'core community extra'
       ports-keyring-url:
-        description: Its signing key (an OpenPGP key file)
+        description: The URL of the OpenPGP key for both suites
         type: string
         default: ''
     outputs:
@@ -23,7 +23,7 @@ on:
         value: ${{ jobs.binary.outputs.artifact }}
 
 env:
-  WORKFLOWS_REF: v11
+  WORKFLOWS_REF: v12
   PIETOOLCHAIN_HOST_VERSION: '0.3.5'
   PIETOOLCHAIN_HOST_SHA256: fc99069733c5697f660981777a988e90ae61b1a84485463012a9290151c9767b
   PIETOOLCHAIN_SDK_VERSION: '0.3.6'
@@ -121,7 +121,7 @@ jobs:
           printf '%s\n' \
             'Types: deb' \
             'URIs: http://azure.archive.ubuntu.com/ubuntu/' \
-            'Suites: resolute resolute-updates resolute-backports resolute-security' \
+            'Suites: resolute resolute-updates resolute-security' \
             'Components: main universe restricted multiverse' \
             'Architectures: amd64' \
             'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
@@ -165,7 +165,7 @@ jobs:
       # Other ports' packages: the darwin-arm64 architecture and the ports'
       # repository. pietoolchain-sdk provides core's runtime packages, so
       # their Depends on core resolve without core's own packages.
-      - name: The ports' repository, for darwin-arm64 Build-Depends
+      - name: The ports' repository, for Build-Depends on other ports and host tools
         if: inputs.ports-repository != ''
         env:
           REPO: ${{ inputs.ports-repository }}
@@ -179,8 +179,11 @@ jobs:
           curl -fsSL --retry 3 "$KEY_URL" | gpg --dearmor > /usr/share/keyrings/ports.gpg
           set -- $REPO
           printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: %s\nArchitectures: darwin-arm64\nSigned-By: /usr/share/keyrings/ports.gpg\n' \
-            "$1" "$2" "$COMPONENTS" > /etc/apt/sources.list.d/ports.sources
-          apt-get update
+            "$1" "$2" "$COMPONENTS" > /etc/apt/sources.list.d/zz-ports.sources
+          printf 'Types: deb\nURIs: %s\nSuites: resolute\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/ports.gpg\n' \
+            "$1" > /etc/apt/sources.list.d/zz-ports-host.sources
+          cp .workflows/tools/root-recipe/ports.pref /etc/apt/preferences.d/ports.pref
+          apt-get update --error-on=any
 
       # With the ports' repository, pietoolchain's pie-cross-deps installs
       # the build tools and unpacks other ports' darwin-arm64 packages into

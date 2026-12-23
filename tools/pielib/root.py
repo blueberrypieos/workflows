@@ -39,13 +39,20 @@ class Recipe:
                 or data['architecture'] != 'amd64' or data['foreign_architectures'] != ['darwin-arm64']
                 or not re.fullmatch(r'\d{8}T\d{6}Z', data['ubuntu_snapshot'])):
             raise ValueError('unsupported root recipe')
+        def read(relative, kind):
+            location = Path(relative)
+            if (location.is_absolute() or '..' in location.parts
+                    or not (path.parent / location).resolve().is_relative_to(path.parent.resolve())):
+                raise ValueError(kind + ' must be a relative file inside the recipe directory')
+            return (path.parent / location).read_bytes()
         self.keys = {}
         for name, relative in data['keyrings'].items():
-            location = Path(relative)
-            if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', name) or location.is_absolute()
-                    or '..' in location.parts or not (path.parent / location).resolve().is_relative_to(path.parent.resolve())):
-                raise ValueError('keyring must be a relative file inside the recipe directory')
-            self.keys[name] = (path.parent / location).read_bytes()
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', name):
+                raise ValueError('invalid keyring name')
+            self.keys[name] = read(relative, 'keyring')
+        if not data.get('preferences'):
+            raise ValueError('root recipe needs preferences naming the apt preferences file')
+        self.preferences = read(data['preferences'], 'preferences')
         packages = data['packages']
         if not packages or len({p['package'] for p in packages}) != len(packages):
             raise ValueError('root recipe needs unique pinned packages')
@@ -58,11 +65,14 @@ class Recipe:
         if not any(source['uri'] == snapshot for source in data['sources']):
             raise ValueError('root recipe must use its dated Ubuntu snapshot')
         for source in data['sources']:
+            if 'bootstrap_only' in source:
+                raise ValueError('remove bootstrap_only from the root recipe and use preferences')
             if (source['keyring'] not in self.keys or not source['architectures']
                     or not set(source['architectures']) <= {'amd64', 'darwin-arm64'}
                     or any('\n' in str(v) or '\r' in str(v) for v in source.values())):
                 raise ValueError('invalid signed apt source')
         self.record = {'recipe': data, 'keyrings': {name: sha(value) for name, value in self.keys.items()},
+                       'preferences': sha(self.preferences),
                        'builder': {str(file.relative_to(TOOLS)): sha(file.read_bytes()) for file in BUILDER_FILES}}
         self.canonical = canonical(self.record)
         self.digest = sha(self.canonical)
@@ -115,8 +125,6 @@ def sources(recipe, host_keys=None):
 def final_sources(recipe):
     native, target = [], []
     for source, line in zip(recipe.data['sources'], sources(recipe)):
-        if source.get('bootstrap_only'):
-            continue
         if source['architectures'] == ['darwin-arm64']:
             target.append('Types: deb\nURIs: ' + source['uri'] + '\nSuites: ' + source['suite']
                           + '\nComponents: ' + ' '.join(source['components'])
@@ -128,9 +136,10 @@ def final_sources(recipe):
 
 def bootstrap_command(recipe, stage):
     keydir = stage / 'keys'
-    setup = 'mkdir -p "$1/usr/share/keyrings"; ' + '; '.join(
+    setup = 'set -e; mkdir -p "$1/usr/share/keyrings" "$1/etc/apt/preferences.d"; ' + '; '.join(
         'cp ' + shlex.quote(str(keydir / name)) + ' "$1/usr/share/keyrings/' + name + '"' for name in recipe.keys)
-    customize = ('mkdir -p "$1/etc/apt/sources.list.d" "$1/usr/share/pie"; cp '
+    setup += '; cp ' + shlex.quote(str(stage / 'ports.pref')) + ' "$1/etc/apt/preferences.d/ports.pref"'
+    customize = ('set -e; mkdir -p "$1/etc/apt/sources.list.d" "$1/usr/share/pie"; cp '
                  + shlex.quote(str(stage / 'sources.list')) + ' "$1/etc/apt/sources.list"; cp '
                  + shlex.quote(str(stage / 'ports.sources')) + ' "$1/etc/apt/sources.list.d/ports.sources"; cp '
                  + shlex.quote(str(stage / 'recipe.json')) + ' "$1/usr/share/pie/root-recipe.json"; '
@@ -155,6 +164,8 @@ def validate_root(recipe, root):
     for filename, expected in (('etc/apt/sources.list', native), ('etc/apt/sources.list.d/ports.sources', target)):
         if (root / filename).read_text() != expected:
             raise ValueError('root apt sources differ: ' + filename)
+    if (root / 'etc/apt/preferences.d/ports.pref').read_bytes() != recipe.preferences:
+        raise ValueError('root apt preferences differ')
     for name, data in recipe.keys.items():
         if (root / 'usr/share/keyrings' / name).read_bytes() != data:
             raise ValueError('root keyring differs: ' + name)
@@ -223,7 +234,8 @@ def build(recipe, cache, temporary):
             (stage / 'mm-tmp').mkdir()
             (stage / 'mm-tmp').chmod(0o1777)
             native, target = final_sources(recipe)
-            for name, content in (('sources.list', native.encode()), ('ports.sources', target.encode()), ('recipe.json', recipe.canonical)):
+            for name, content in (('sources.list', native.encode()), ('ports.sources', target.encode()),
+                                  ('ports.pref', recipe.preferences), ('recipe.json', recipe.canonical)):
                 (stage / name).write_bytes(content)
                 (stage / name).chmod(0o644)
             env = dict(os.environ, TMPDIR=str(stage / 'mm-tmp'))

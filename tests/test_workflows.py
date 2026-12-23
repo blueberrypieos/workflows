@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from conftest import TOOLS
+from pielib import root
 
 
 def test_source_job_installs_python_debian():
@@ -100,6 +101,35 @@ def test_dependency_locks_are_retained_in_binary_artifact():
     artifact = binary.split('uses: actions/upload-artifact@', 1)[1]
     assert 'path: dist/' in artifact
     assert 'include-hidden-files: true' in artifact
+
+
+def test_binary_job_adds_the_host_suite_with_the_recipe_preferences(tmp_path):
+    workflow = (TOOLS.parent / '.github/workflows/build.yml').read_text()
+    binary = workflow.split('\n  binary:\n', 1)[1]
+    step = next(step for step in binary.split('\n      - ') if step.startswith("name: The ports' repository"))
+    script = step.split('run: |\n', 1)[1].split('\n\n', 1)[0]
+    command, update = script[script.index('set -- $REPO'):].strip().rsplit('\n', 1)
+    assert update.strip() == 'apt-get update --error-on=any'
+    ubuntu = next(step for step in binary.split('\n      - ') if step.startswith('name: Host packages'))
+    assert "'Suites: resolute resolute-updates resolute-security'" in ubuntu
+    assert '/etc/apt/sources.list.d/ubuntu.sources' in ubuntu
+    command = command.replace('/etc/apt', str(tmp_path))
+    env = dict(os.environ, REPO='https://blueberrypieos.com/apt blueberry-pie-os', COMPONENTS='core community extra')
+    preferences = tmp_path / '.workflows/tools/root-recipe/ports.pref'
+    preferences.parent.mkdir(parents=True)
+    for name in ('sources.list.d', 'preferences.d'):
+        (tmp_path / name).mkdir()
+    def run():
+        return subprocess.run(['sh', '-ec', command], cwd=tmp_path, env=env, stderr=subprocess.DEVNULL).returncode
+    assert run() != 0
+    preferences.write_bytes((TOOLS / 'root-recipe/ports.pref').read_bytes())
+    assert run() == 0
+    assert min(file.name for file in (tmp_path / 'sources.list.d').iterdir()) > 'ubuntu.sources'
+    assert (tmp_path / 'preferences.d/ports.pref').read_bytes() == preferences.read_bytes()
+    assert (tmp_path / 'sources.list.d/zz-ports.sources').read_text() == root.final_sources(root.Recipe(root.DEFAULT_RECIPE))[1]
+    assert (tmp_path / 'sources.list.d/zz-ports-host.sources').read_text() == (
+        'Types: deb\nURIs: https://blueberrypieos.com/apt\nSuites: resolute\nComponents: main\n'
+        'Architectures: amd64\nSigned-By: /usr/share/keyrings/ports.gpg\n')
 
 
 def test_binary_job_checks_out_only_workflow_tools():

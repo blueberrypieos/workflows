@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v11
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v12
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v11
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v12
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v11
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v12
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -87,7 +87,8 @@ this repository's tools, never the packaging repository:
    and pietoolchain-sdk from the pietoolchain release it pins, checks their
    SHA-256 hashes and installs them;
 3. extracts the source package with `dpkg-source -x`;
-4. installs the build dependencies (`apt-get build-dep`);
+4. installs the build dependencies with `apt-get build-dep` or, with the
+   ports' repository, `pie-cross-deps`;
 5. builds the binary packages from the extracted source alone:
 
    ```sh
@@ -118,25 +119,25 @@ The reusable build workflow does not run tests. The test workflow checks
 this repository on pushes and pull requests.
 
 
-### Ports that build against other ports
+### Ports that need other ports or PIE build tools
 
-A port whose Build-Depends name other ports' `-dev` packages passes the
-ports' apt repository to its `build` job:
+A port that needs darwin-arm64 packages or PIE build tools passes the
+ports' apt repository to its `build` job.
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v11
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v12
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
 ```
 
-The build then:
+The build adds the darwin-arm64 architecture. It reads the named suite
+for darwin-arm64 and `resolute main` at the same URI for amd64. Both must
+use the supplied signing key. The build stops if the update fails.
 
-- adds the darwin-arm64 architecture and that repository;
-- runs pietoolchain's `pie-cross-deps`, which installs the build tools and
-  unpacks the other ports' darwin-arm64 packages into
-  `/var/lib/pietoolchain/cross-root`;
-- builds with `dpkg-buildpackage -a darwin-arm64 -d`.
+The toolchain's `pie-cross-deps` installs the build tools and unpacks the
+other ports' darwin-arm64 packages into `/var/lib/pietoolchain/cross-root`.
+The build then runs `dpkg-buildpackage -a darwin-arm64 -d`.
 
 The ports' `Depends` on core's libraries resolve against pietoolchain-sdk,
 which provides core's runtime packages at the versions it was built with.
@@ -144,6 +145,12 @@ Build tools in Build-Depends must be `Multi-Arch: foreign`,
 `Architecture: all` or `:native`, and the port needs
 `Build-Depends: pietoolchain-host (>= 0.3.0), pietoolchain-sdk (>= 0.2.0)`,
 for `pie-cross-deps`.
+
+A port names a PIE build tool in Build-Depends like any other package. CI
+and the recipe-built root use the same apt preferences,
+`tools/root-recipe/ports.pref`. If both archives have a package, Ubuntu's is
+used. `resolute main` supplies what Ubuntu does not have. The toolchain and
+the SDK keep the versions that the workflow and the recipe pin.
 
 ## What a packaging repository contains
 
@@ -236,7 +243,8 @@ points start with bash -p and set their own environment.
 Only `pie-clean-matrix-cases` is copied into a chroot. It is standalone.
 
 Run `pytest-3` from this checkout. Tests need python3-pytest and
-python3-debian. Set `PIE_TEST_TAGS=1` to check `WORKFLOWS_REF` against the
+python3-debian. The signed archive tests use apt and sq.
+Set `PIE_TEST_TAGS=1` to check `WORKFLOWS_REF` against the
 release tags. That needs the tags in the checkout. CI sets it up itself. The push and pull request workflow also checks shell syntax
 and shellcheck errors.
 
@@ -277,26 +285,30 @@ and the public keyrings beside the recipe. It includes mount, util-linux,
 procps, strace and python3-debian. mmdebstrap first configures the essential
 packages, then installs the pinned include list. It registers darwin-arm64
 with dpkg. Device nodes are omitted. pie-trace binds the host's /dev before
-building. Ubuntu sources select amd64. The PIE ports source selects
-darwin-arm64. The installed pie-cross-deps resolves target build
-dependencies into its private cross-root during the proof.
+building. Ubuntu sources and the PIE `resolute` suite select amd64.
+`ports.pref` lets Ubuntu's packages win, while the root is made and after it.
+The PIE ports source selects darwin-arm64. The proof updates the indexes
+before pie-cross-deps resolves target build dependencies into its private
+cross-root. A failed update stops the proof.
 
-The hash covers canonical JSON of the recipe, the public keyring hashes
-and the bytes of the root builder and its entry points. Whitespace and JSON
-object key order do not affect it. Changing a pin, key or builder changes
-the cache key. The cache entry is
+The hash covers canonical JSON of the recipe, the public keyring hashes,
+the hash of `ports.pref` and the bytes of the root builder and its entry
+points. JSON whitespace and key order do not affect it. Changing a pin,
+key, preference or builder changes the cache key. The cache entry is
 `$XDG_CACHE_HOME/pie/roots/HASH`, or `~/.cache/pie/roots/HASH`.
 Its unpacked root is `HASH/root`; the recipe and completion records sit
 beside it. Set `PIE_ROOT_CACHE` to choose another cache directory.
-`PIE_ROOT_RECIPE` chooses another recipe file with its relative keyrings.
+`PIE_ROOT_RECIPE` chooses another recipe file. Its keyrings and the file
+named by `preferences` are relative to the recipe directory.
 The root command also accepts `--cache DIR`, `--recipe FILE` and
 `--tmpdir DIR`.
 
-Building needs mmdebstrap with unshare support, util-linux, uidmap, tar and xz,
-plus the shared Python dependencies. The user needs subordinate UID and
-GID mappings and permission to create user namespaces. On Ubuntu this may
-depend on the AppArmor profiles for mmdebstrap and unshare. Install the
-tools with `apt install mmdebstrap util-linux uidmap tar xz-utils python3-debian`.
+Building needs mmdebstrap with unshare support, util-linux,
+uidmap, tar and xz, plus the shared Python dependencies. The user needs
+subordinate UID and GID mappings and permission to create user namespaces.
+On Ubuntu this may depend on the AppArmor profiles for mmdebstrap and
+unshare. Install the tools with
+`apt install mmdebstrap util-linux uidmap tar xz-utils python3-debian`.
 
 mmdebstrap stages its tarball and keys under `/var/tmp` by default.
 `PIE_ROOT_TMPDIR` selects another existing directory whose ancestors are
@@ -305,8 +317,8 @@ fails with a message naming PIE_ROOT_TMPDIR. The finished root is unpacked
 through profiled unshare with the invoking user mapped to root.
 The cache may be below a private home directory.
 
-The builder checks every pin, dpkg architectures, sources, keys and the
-installed recipe record. It builds in staging directories and publishes
+The builder checks every pin, dpkg architectures, sources, preferences, keys
+and the installed recipe record. It builds in staging directories and publishes
 the completed entry with a rename. Concurrent builds of one hash take a
 lock. Existing entries with missing or mismatched completion records are
 refused. The command only cleans staging directories it created and never

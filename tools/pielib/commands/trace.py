@@ -31,7 +31,7 @@ ROOT gets an empty /tmp of its own.
 dpkg-buildpackage.
 The build's PIE_CROSS_ROOT is cross-root in the work directory, made empty.
 The chroot's own /var/lib/pietoolchain/cross-root is never used.
---cross-deps fills it as CI does: apt-get update, then pietoolchain's
+--cross-deps runs apt-get update --error-on=any, then pietoolchain's
 pie-cross-deps on the extracted source, before the traced build. It
 installs the build machine's Build-Depends in ROOT and unpacks the
 darwin-arm64 ones from the ports' repository, which must be an apt source
@@ -340,7 +340,7 @@ def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64
                             if hashlib.file_digest(stream, 'sha256').hexdigest() != sha:
                                 die('reference dependency archive differs: ' + path)
                     reference = '--cross-deps-lock /run/pie-cross/reference/cross-deps.lock '
-                deps = ("apt-get update -q && cd %s/src && %spython3 /run/pie-cross/pie-cross-record "
+                deps = ("apt-get update --error-on=any -q && cd %s/src && %spython3 /run/pie-cross/pie-cross-record "
                         "%s/usr/share/pietoolchain/pie-cross-deps . /run/pie-cross/evidence") % (inside, cross, reference)
                 rc = subprocess.run(in_root(root, "flock /work/.pie-cross-deps.lock sh -c %s" % shlex.quote(deps),
                                             bind=bind, staging=staging), stdout=log, stderr=subprocess.STDOUT).returncode

@@ -117,7 +117,7 @@ def test_dependency_capture_precedes_compilation_under_lock(tool, monkeypatch, t
     def external(argv, **kwargs):
         script = argv[0]
         if 'flock /work/.pie-cross-deps.lock' in script:
-            assert 'apt-get update' in script and 'python3 /run/pie-cross/pie-cross-record' in script
+            assert 'apt-get update --error-on=any -q &&' in script and 'python3 /run/pie-cross/pie-cross-record' in script
             assert '--cross-deps-lock /run/pie-cross/reference/cross-deps.lock' in script
             assert '/usr/share/pietoolchain/pie-cross-deps' in script
             assert (Path(argv[1]) / 'reference/cross-deps.lock').read_bytes() == expected.read_bytes()

@@ -32,17 +32,6 @@ def populate(recipe, path):
                                   + '\nVersion: ' + p['version'] + '\nStatus: install ok installed\n'
                                   for p in recipe.data['packages']))
     (status.parent / 'arch').write_text('amd64\ndarwin-arm64\n')
-    for name, data in zip(('etc/apt/sources.list', 'etc/apt/sources.list.d/ports.sources'), root.final_sources(recipe)):
-        file = path / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(data)
-    for name, data in recipe.keys.items():
-        file = path / 'usr/share/keyrings' / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
-    record = path / 'usr/share/pie/root-recipe.json'
-    record.parent.mkdir(parents=True)
-    record.write_bytes(recipe.canonical)
     program = path / 'usr/bin/dpkg-buildpackage'
     program.parent.mkdir(parents=True)
     program.write_text('fixture')
@@ -63,13 +52,26 @@ def fake_builder(monkeypatch, recipe, cache, temporary, failure=None):
             assert (stage / 'keys').stat().st_mode & 0o777 == 0o755
             assert (stage / 'mm-tmp').stat().st_mode & 0o7777 == 0o1777
             assert 'APT_CONFIG' not in kwargs['env']
+            tree = stage / 'tree'
+            tree.mkdir()
+            def hook(name):
+                script = next(arg.split('=', 1)[1] for arg in command if arg.startswith('--' + name + '-hook='))
+                subprocess.run(['sh', '-c', 'chroot() { :; }; ' + script, 'sh', tree], check=True)
+            hook('setup')
+            assert (tree / 'etc/apt/preferences.d/ports.pref').read_bytes() == recipe.preferences
+            populate(recipe, tree)
+            hook('customize')
             (stage / 'root.tar.xz').write_bytes(b'fixture')
         else:
             assert command[:6] == ['unshare', '--map-auto', '--map-root-user', 'tar', '--numeric-owner', '-xpf']
             target = Path(command[-1])
-            populate(recipe, target)
+            shutil.copytree(Path(command[-3]).parent / 'tree', target, dirs_exist_ok=True)
             if failure == 'validation':
                 (target / 'var/lib/dpkg/arch').write_text('amd64\n')
+            if failure == 'sources':
+                (target / 'etc/apt/sources.list.d/ports.sources').write_text('')
+            if failure == 'preferences':
+                (target / 'etc/apt/preferences.d/ports.pref').write_text('')
     monkeypatch.setattr(root, 'run', run)
     monkeypatch.setattr(root, 'remove_stage', lambda path: shutil.rmtree(path))
     return calls
@@ -88,6 +90,10 @@ def test_canonical_key_covers_recipe_keys_and_builder(recipe_file, monkeypatch):
     before = root.Recipe(recipe_file).digest
     key = recipe_file.parent / 'keys/ports.gpg'
     key.write_bytes(key.read_bytes() + b'changed')
+    assert root.Recipe(recipe_file).digest != before
+    before = root.Recipe(recipe_file).digest
+    preferences = recipe_file.parent / 'ports.pref'
+    preferences.write_bytes(preferences.read_bytes() + b'\n')
     assert root.Recipe(recipe_file).digest != before
     original = Path.read_bytes
     current = root.Recipe(recipe_file).digest
@@ -122,7 +128,7 @@ def test_atomic_cache_publication_and_reuse(recipe_file, tmp_path, monkeypatch):
     assert any('dpkg --add-architecture darwin-arm64' in item for item in calls[0][0])
 
 
-@pytest.mark.parametrize('failure', ['bootstrap', 'validation'])
+@pytest.mark.parametrize('failure', ['bootstrap', 'validation', 'sources', 'preferences'])
 def test_failed_build_is_not_published(recipe_file, tmp_path, monkeypatch, failure):
     recipe = root.Recipe(recipe_file)
     cache, temporary = tmp_path / 'cache', tmp_path / 'temporary'
@@ -174,6 +180,18 @@ def test_missing_tool_is_reported_without_building(recipe_file, tmp_path, monkey
         root.build(root.Recipe(recipe_file), tmp_path / 'cache', tmp_path)
 
 
+def test_old_recipe_needs_preferences(recipe_file):
+    data = json.loads(recipe_file.read_text())
+    data['sources'][3]['bootstrap_only'] = True
+    recipe_file.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='bootstrap_only'):
+        root.Recipe(recipe_file)
+    del data['preferences']
+    recipe_file.write_text(json.dumps(data))
+    result = subprocess.run([TOOLS / 'pie-root', 'hash', '--recipe', recipe_file], capture_output=True, text=True)
+    assert result.returncode != 0 and 'needs preferences' in result.stderr
+
+
 def test_cache_setting_and_cli_dispatch(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
     assert root.default_cache() == tmp_path / 'pie/roots'
@@ -201,14 +219,15 @@ def test_recipe_contains_required_tooling_and_archives():
     assert 'pietoolchain' not in pins
     assert pins['pietoolchain-host'] == '0.3.5'
     assert pins['pietoolchain-sdk'] == '0.3.6'
-    command = root.bootstrap_command(recipe, Path('/var/tmp/root-stage'))
-    for line in command:
-        if line.startswith('deb '):
-            assert 'signed-by=/var/tmp/root-stage/keys/' in line
+    stage = Path('/var/tmp/root-stage')
+    command = root.bootstrap_command(recipe, stage)
+    archives = [line for line in command if line.startswith('deb ')]
+    assert len(archives) == 5
+    assert all('signed-by=/var/tmp/root-stage/keys/' in line for line in archives)
     native, target = root.final_sources(recipe)
-    assert native.count('arch=amd64') == 3
-    assert 'Architectures: darwin-arm64' in target
+    assert native.count('arch=amd64') == 4
     assert '/var/tmp/' not in native + target
+    assert 'Architectures: darwin-arm64' in target
 
 
 def test_working_copy_preserves_cache_and_uses_independent_files(recipe_file, tmp_path, monkeypatch):
