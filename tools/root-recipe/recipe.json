@@ -1383,7 +1383,7 @@
     {
       "package": "pietoolchain-host",
       "architecture": "amd64",
-      "version": "0.3.5"
+      "version": "0.3.6"
     },
     {
       "package": "pietoolchain-sdk",

@@ -87,7 +87,7 @@ def apt(tmp_path):
     write_sources(tmp_path)
     (top / 'var/lib/dpkg/status').write_text(''.join(
         paragraph(name, version, 'Status: install ok installed\n') for name, version in
-        (('apt', '3.2'), ('pietoolchain-host', '0.3.5'))))
+        (('apt', '3.2'), ('pietoolchain-host', '0.3.6'))))
     config = tmp_path / 'apt.conf'
     config.write_text('Dir "%s";\nDir::State::status "%s/var/lib/dpkg/status";\nAPT::Architecture "amd64";\n'
                       'APT::Architectures { "amd64"; "darwin-arm64"; };\nDebug::NoLocking "1";\n'
@@ -142,7 +142,7 @@ def test_the_target_gets_nothing_from_ubuntu(apt, tmp_path):
 
 
 def test_the_toolchain_keeps_its_pinned_version(apt):
-    for relation in ('pietoolchain-host (>= 0.3.6)', 'pietoolchain-sdk'):
+    for relation in ('pietoolchain-host (>= 0.3.7)', 'pietoolchain-sdk'):
         assert apt('apt-get', '-s', 'satisfy', relation, check=False).returncode != 0
     assert simulated(apt, 'install', 'pietoolchain-host=99', 'pietoolchain-sdk=99') == [
         ('cmake', '4.2'), ('pietoolchain-host', '99'), ('pietoolchain-sdk', '99')]
