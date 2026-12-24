@@ -3,7 +3,9 @@
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import textwrap
 
 import pytest
 
@@ -18,7 +20,7 @@ def test_source_job_installs_python_debian():
     assert 'python3-debian' in shlex.split(install)
 
 
-def source_submodule_command():
+def source_submodule_script():
     workflow = (TOOLS.parent / '.github/workflows/build.yml').read_text()
     source = workflow.split('\n  source:\n', 1)[1].split('\n  binary:\n', 1)[0]
     checkout = next(step for step in source.split('\n      - ')
@@ -27,11 +29,22 @@ def source_submodule_command():
     assert 'fetch-depth: 0' in checkout
     assert 'submodules:' not in checkout
     assert source.index(checkout) < source.index(submodules) < source.index('name: Source package')
-    return shlex.split(submodules.split('run:', 1)[1].strip())
+    return textwrap.dedent(submodules.split('run: |\n', 1)[1])
 
 
-@pytest.mark.parametrize('with_submodules', [False, True])
-def test_source_submodules_are_shallow_pinned_and_exported(tool, tmp_path, with_submodules):
+@pytest.mark.skipif(not shutil.which('gbp'), reason='needs git-buildpackage')
+@pytest.mark.parametrize('source_format, gbp_conf, with_submodules, fetched', [
+    ('3.0 (native)', None, False, False),
+    ('3.0 (native)', None, True, True),
+    ('3.0 (native)', 'no section\n', True, True),
+    ('3.0 (native)\n ', None, True, True),
+    ('3.0 (quilt)', '[DEFAULT]\nupstream-tree = SLOPPY\n', True, True),
+    ('3.0 (quilt)', '[buildpackage]\nupstream-tree = sloppy\n', True, True),
+    ('3.0 (quilt)', '[DEFAULT]\nupstream-tree = TAG\n', True, False),
+    ('3.0 (quilt)', None, True, False),
+])
+def test_source_submodules_are_shallow_pinned_and_exported(tool, tmp_path, source_format, gbp_conf,
+                                                           with_submodules, fetched):
     env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                GIT_ALLOW_PROTOCOL='file', GIT_TERMINAL_PROMPT='0',
                GIT_AUTHOR_NAME='Maxwell', GIT_AUTHOR_EMAIL='Maxwell',
@@ -58,6 +71,11 @@ def test_source_submodules_are_shallow_pinned_and_exported(tool, tmp_path, with_
     (project / 'debian/copyright').write_text(
         'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n\n'
         'Files: *\nCopyright: Test authors\nLicense: BSD-2-Clause\n')
+    (project / 'debian/source').mkdir()
+    (project / 'debian/source/format').write_text(source_format + '\n')
+    if gbp_conf:
+        (project / 'debian/gbp.conf').write_text(gbp_conf)
+    (project / '.gbp.conf').write_text('[DEFAULT]\nupstream-tree = %s\n' % ('TAG' if fetched else 'SLOPPY'))
     commit(project, 'README', 'Project source\n')
     if with_submodules:
         nested = init('nested')
@@ -71,14 +89,20 @@ def test_source_submodules_are_shallow_pinned_and_exported(tool, tmp_path, with_
         git(project, 'commit', '--quiet', '-am', 'Pin dependencies')
         commit(nested, 'nested.h', 'Newer unpinned nested source\n')
         commit(dependency, 'required.c', 'Newer unpinned source\n')
+        if not fetched:
+            shutil.rmtree(dependency)
 
     checkout = tmp_path / 'checkout'
     git(tmp_path, 'clone', '--quiet', project.as_uri(), str(checkout))
     if with_submodules:
         assert not (checkout / 'src/dependency/.git').exists()
-    subprocess.run(source_submodule_command(), cwd=checkout, env=env,
+    subprocess.run(['bash', '-e', '-c', source_submodule_script()], cwd=checkout, env=env,
                    check=True, text=True, capture_output=True)
 
+    if with_submodules and not fetched:
+        assert not (checkout / 'src/dependency/.git').exists()
+        assert git(checkout, 'status', '--porcelain') == ''
+        return
     if with_submodules:
         for path, pin in [('src/dependency', dependency_pin), ('src/dependency/nested', nested_pin)]:
             assert git(checkout / path, 'rev-parse', 'HEAD') == pin

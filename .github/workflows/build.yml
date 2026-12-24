@@ -23,7 +23,7 @@ on:
         value: ${{ jobs.binary.outputs.artifact }}
 
 env:
-  WORKFLOWS_REF: v14
+  WORKFLOWS_REF: v15
   PIETOOLCHAIN_HOST_VERSION: '0.3.6'
   PIETOOLCHAIN_HOST_SHA256: 4cda85041de82b12b0db43c498d43b711f11b3d22e3e07887fadc2e11caf8c6a
   PIETOOLCHAIN_SDK_VERSION: '0.3.6'
@@ -53,7 +53,12 @@ jobs:
           persist-credentials: false
 
       - name: Submodules
-        run: git submodule update --init --recursive --depth 1 --jobs 8
+        run: |
+          if [ "$(head -n 1 debian/source/format)" != "3.0 (native)" ]; then
+            tree=$(GBP_CONF_FILES=debian/gbp.conf gbp config buildpackage.upstream-tree)
+            [ "${tree^^}" = SLOPPY ] || exit 0
+          fi
+          git submodule update --init --recursive --depth 1 --jobs 8
 
       - name: The workflows' tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v14
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v15
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v14
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v15
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v14
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v15
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -60,9 +60,11 @@ The `source` job:
 
 1. on a tag, checks that it is the changelog version's package tag, and
    stops otherwise;
-2. checks out pinned submodules recursively with shallow history, while
-   retaining the parent repository's full history and tags, then makes the
-   source package with `tools/pie-source source`:
+2. checks out the repository with its full history and tags. For a native
+   package, or one with `upstream-tree = SLOPPY` in `debian/gbp.conf`, it
+   also checks out the pinned submodules recursively with shallow history.
+   The source of the others comes from the upstream tag, without submodules.
+   Then it makes the source package with `tools/pie-source source`:
    - the orig tarball comes from the upstream tag (`upstream-tag` in
      `debian/gbp.conf`; a `+dsN` version uses the tag of the version
      without the suffix), or from the `pristine-tar` branch when
@@ -125,7 +127,7 @@ A port that needs darwin-arm64 packages or PIE build tools passes the
 ports' apt repository to its `build` job.
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v14
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v15
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
