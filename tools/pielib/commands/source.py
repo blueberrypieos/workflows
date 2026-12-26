@@ -23,7 +23,8 @@ source  Makes the source package from that tarball and HEAD's debian/. For
 binary  Builds the binary packages from DSC alone, in a new directory, and
         merges the source and binary .changes. The directory is --work, by
         default OUT/.binary, and is removed first if it is there.
---full  Keeps every upstream file. Only for the analysis build.
+--full  Keeps every upstream file. Only for the analysis build, so it is
+        packed with xz's fastest setting.
 REPO is by default the working directory, and OUT ../build-area from the
 working directory, not from REPO. N is by default the number of CPUs, and
 ARCH darwin-arm64.
@@ -228,7 +229,7 @@ def make_orig(repo, out, full):
             else:
                 made = tar + ".xz"
                 with open(made, "wb") as f:
-                    run(["xz", "-6", "-T1", "-c", tar], stdout=f)
+                    run(["xz", "-0" if full else "-6", "-T1", "-c", tar], stdout=f)
             publish(made, out, name)
         origs.append((comp, os.path.join(out, name)))
     return src, version, upver, tag, commit, origs
@@ -299,8 +300,8 @@ def assemble(repo, tree, full):
         sys.stderr.write("pie-source: left out %d files\n" % removed)
 
 
-def finish(src, version, tree, work, out):
-    run(["dpkg-buildpackage", "-S", "-sa", "-nc", "-d", "-us", "-uc"], cwd=tree, env=source_env(),
+def finish(src, version, tree, work, out, options=()):
+    run(["dpkg-buildpackage", "-S", "-sa", "-nc", "-d", "-us", "-uc", *options], cwd=tree, env=source_env(),
         stdout=subprocess.DEVNULL if os.environ.get("PIE_QUIET") else None)
     for f in os.listdir(work):
         if f.startswith(src + "_") and os.path.isfile(os.path.join(work, f)):
@@ -316,7 +317,7 @@ def make_native_source(repo, out, full):
     try:
         tree = os.path.join(work, "%s-%s" % (src, version))
         assemble(repo, tree, full)
-        return finish(src, version, tree, work, out)
+        return finish(src, version, tree, work, out, ["--source-option=-z1"] if full else [])
     finally:
         shutil.rmtree(work)
 
@@ -336,7 +337,7 @@ def make_sloppy_source(repo, out, full):
                                 "--numeric-owner", "--format=gnu", "-cf", "-", "%s-%s" % (src, upver)],
                                cwd=work, stdout=subprocess.PIPE)
         with open(orig, "wb") as f:
-            run(["xz", "-6", "-T1", "-c"], stdin=tar.stdout, stdout=f)
+            run(["xz", "-0" if full else "-6", "-T1", "-c"], stdin=tar.stdout, stdout=f)
         if tar.wait() != 0:
             die("tar of the upstream tree failed")
         shutil.move(debian, os.path.join(tree, "debian"))

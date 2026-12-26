@@ -126,7 +126,8 @@ export GIT_NO_REPLACE_OBJECTS=1
 # PIE_TRACE_ARGS: more pie-trace options for both builds, only -d,
 # --cross-deps, --map, --scope, --arch and --build. The report's first line
 # names them.
-# With --cross-deps the full build finishes first. The reduced build must
+# With --cross-deps the reduced build starts when the full one has passed,
+# beside the sorting of the full build's trace. The reduced build must
 # match its cross-deps.lock. Resume and check-only require those locks too.
 # Retained dependency evidence requires locks even without --cross-deps.
 # PIE_PROVE_SOURCES=PREFIX: use the source packages in PREFIX-F and
@@ -268,6 +269,9 @@ sys.path.insert(0, sys.argv[1])
 from pielib.proof import require_private_tmpfs
 require_private_tmpfs(sys.argv[2:])
 EOF
+	for t in "${reused[@]}"; do
+		zstd -tq -- "$t/trace.log.zst" || { echo "pie-prove: $t has no complete trace.log.zst; trace the build again" >&2; exit 1; }
+	done
 fi
 # The full and reduced builds use separate slots at the same path.
 fpid=
@@ -294,8 +298,13 @@ fi
 locked=()
 lock_required=no
 if [[ " ${trace_args[*]} " == *" --cross-deps "* ]]; then
-	[ -z "$fpid" ] || wait "$fpid"
-	fpid=
+	if [ -n "$fpid" ]; then
+		while [ ! -e "$out/$name-tF/built" ] && kill -0 "$fpid" 2>/dev/null; do sleep 0.2; done
+		if [ ! -e "$out/$name-tF/built" ]; then
+			wait "$fpid"
+			fpid=
+		fi
+	fi
 	lock_required=yes
 elif [ -n "$resume" ] || [ -n "$checkonly" ]; then
 	lock_required=$(python3 -I - "$tools" "$out/$name-tF" "$out/$name-tR" <<'EOF'
@@ -322,11 +331,12 @@ fi
 if [ -z "$checkonly" ]; then
 	setsid "$tools/pie-trace" --chroot "$root" "$out/$name-R/${src}_$ver.dsc" "$out/$name-tR" -j "$jobs" --name "$name" "${trace_args[@]}" "${locked[@]}" --slot R > "$out/$name-tR.txt" &
 	rpid=$!
-	wait "$rpid" || exit 1
-	rpid=
 fi
-[ -z "$fpid" ] || wait "$fpid"
-fpid=
+# The first of the two that fails ends the proof.
+while [ -n "$fpid$rpid" ]; do
+	wait -n -p ended ${fpid:+"$fpid"} ${rpid:+"$rpid"} || exit 1
+	if [ "$ended" = "$rpid" ]; then rpid=; else fpid=; fi
+done
 if [ ${#locked[@]} -ne 0 ]; then
 	python3 -I - "$tools" "$out/$name-tR/cross-deps.lock" "$out/$name-tF/cross-deps.lock" <<'EOF'
 import sys

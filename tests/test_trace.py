@@ -27,8 +27,8 @@ def test_private_temporary_mounts(tool, monkeypatch, unshare, bind, wrap):
         assert ['--bind', bind[0], root + bind[1]] in mounts
 
 
-@pytest.mark.parametrize('build_rc', [0, 31])
-def test_trace_records_private_mounts(tool, monkeypatch, tmp_path, build_rc):
+@pytest.mark.parametrize('build_rc,changed', [(0, False), (0, True), (31, False)])
+def test_trace_records_private_mounts(tool, monkeypatch, tmp_path, build_rc, changed):
     import json
     from types import SimpleNamespace
     trace = tool('trace')
@@ -40,19 +40,28 @@ def test_trace_records_private_mounts(tool, monkeypatch, tmp_path, build_rc):
     (work / 'test.deb').write_bytes(b'deb')
     dsc = tmp_path / 'test.dsc'
     dsc.write_text('source package')
-    out = tmp_path / 'output'
+    out = tmp_path / "out 'put"
+    commands, states = [], [{}, {'./new': 'file'} if changed else {}]
     monkeypatch.setitem(namespace, 'dsc_fields', lambda path: ('test', '1', []))
     monkeypatch.setitem(namespace, 'sudo', lambda *args, **kw: None)
     monkeypatch.setitem(namespace, 'sh', lambda *args, **kw: None)
-    monkeypatch.setattr(namespace['subprocess'], 'run', lambda *args, **kw: SimpleNamespace(returncode=build_rc))
-    monkeypatch.setitem(namespace, 'tree_state', lambda path: {})
+    monkeypatch.setattr(namespace['subprocess'], 'run', lambda *args, **kw: commands.append(args[0]) or SimpleNamespace(returncode=build_rc))
+    monkeypatch.setitem(namespace, 'tree_state', lambda path: states.pop(0))
     monkeypatch.setitem(namespace, 'orig_members', lambda *args: ({}, []))
     monkeypatch.setitem(namespace, 'collected_debs', lambda *args: ['test.deb'])
     if build_rc:
         with pytest.raises(SystemExit, match='the build failed'):
             trace['run_trace'](str(root), str(dsc), str(out), 1, True, 'test')
+    elif changed:
+        with pytest.raises(SystemExit, match='changed the source tree'):
+            trace['run_trace'](str(root), str(dsc), str(out), 1, True, 'test')
     else:
         trace['run_trace'](str(root), str(dsc), str(out), 1, True, 'test')
+    assert (out / 'built').exists() == (not build_rc and not changed)
+    strace = commands[-1][commands[-1].index('strace'):]
+    writer = strace[strace.index('-o') + 1]
+    import shlex
+    assert shlex.split(writer) == ['|exec', 'zstd', '-q', '-1', '-o', str(out / 'trace.log.zst')]
     metadata = json.loads((out / 'meta.json').read_text())
     if build_rc:
         assert not metadata.get('private_tmpfs')

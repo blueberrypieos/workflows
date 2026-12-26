@@ -160,3 +160,37 @@ def test_orig_full_keeps_every_file(tmp_path, comps, header):
                 ['panel/COPYING', 'panel/docs/notes', 'panel/panel.c']
     else:
         assert len(names) == 6
+
+
+@needs_orig_tools
+@pytest.mark.parametrize('full', [False, True])
+@pytest.mark.parametrize('kind', ['quilt', 'native', 'sloppy'])
+def test_source_package_of_each_kind(tmp_path, kind, full):
+    repo, env = orig_repo(tmp_path, comps=())
+    debian = repo / 'debian'
+    fields = 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nFiles-Excluded: *\n' \
+             'Files-Included:\n LICENSE\n\nFiles: *\nCopyright: Test authors\nLicense: BSD-2-Clause\n'
+    (debian / 'copyright').write_text(fields)
+    (debian / 'control').write_text('Source: test\nMaintainer: Maxwell <maxwell@example.org>\n\n'
+                                    'Package: test\nArchitecture: all\nDescription: test\n')
+    (debian / 'rules').write_text('#!/usr/bin/make -f\n%:\n\ttrue\n')
+    (debian / 'rules').chmod(0o755)
+    if kind == 'native':
+        (debian / 'source/format').write_text('3.0 (native)\n')
+        (debian / 'changelog').write_text((debian / 'changelog').read_text().replace('(1.0+ds1-1)', '(1)'))
+    elif kind == 'sloppy':
+        (debian / 'gbp.conf').write_text('[DEFAULT]\nupstream-tag = upstream/%(version)s\n[buildpackage]\nupstream-tree = SLOPPY\n')
+    subprocess.run(['git', 'add', '.'], cwd=repo, env=env, check=True)
+    subprocess.run(['git', 'commit', '--quiet', '-m', 'Kind'], cwd=repo, env=env, check=True)
+    out = tmp_path / 'out'
+    result = subprocess.run([str(TOOLS / 'pie-source'), 'source', *(['--full'] if full else []), '-C', str(repo), '-o', str(out)],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    name = 'test_1.tar.xz' if kind == 'native' else 'test_1.0+ds1.orig.tar.xz'
+    with tarfile.open(out / name, 'r:xz') as t:
+        names = {m.name.split('/', 1)[1] for m in t.getmembers() if m.isfile() and '/debian/' not in m.name}
+    listing = subprocess.run(['xz', '-lvv', str(out / name)], env=dict(env, LC_ALL='C'), capture_output=True, text=True, check=True).stdout
+    assert ('dict=8MiB' in listing) == (not full)
+    assert ('firmware.bin' in names) == full
+    assert 'LICENSE' in names
+    subprocess.run(['dpkg-source', '-q', '-x', result.stdout.split()[-1], str(tmp_path / 'tree')], check=True, capture_output=True)

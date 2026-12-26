@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v16
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v17
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v16
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v17
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v16
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v17
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -127,7 +127,7 @@ A port that needs darwin-arm64 packages or PIE build tools passes the
 ports' apt repository to its `build` job.
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v16
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v17
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
@@ -269,7 +269,9 @@ also counts reads under /var/tmp and /run.
 Each trace runs in its own process group. Failure and signals terminate
 both groups and wait for the traces. Successful traces require a nonempty
 set of debs matching the build's .changes names, sizes and SHA-256 values.
-Trace metadata records the expected names.
+Trace metadata records the expected names. The trace is compressed with
+zstd while it is written, as trace.log.zst. A trace that is cut off is
+refused. Read one with `zstd -dc`.
 Check-only and resume accept only traces that record private mounts on
 /tmp, /var/tmp and /run. Rebuild a trace that doesn't, without check-only
 or resume. All pie-source steps use the fixed environment, including
@@ -456,7 +458,8 @@ or archive causes comparison to fail.
 
 Use `pie trace --cross-deps --cross-deps-lock FILE` to require an identical
 resolved lock. A differing package, version or hash fails with a diff.
-With cross dependencies, `pie prove` finishes the full build first and
+With cross dependencies, `pie prove` starts the reduced build when the
+full one has passed, beside the sorting of the full build's trace. It
 requires the reduced build's lock to match. Resume and check-only require
 matching locks too. Retained trace metadata, logs and dependency files
 determine whether locks are required, even if PIE_TRACE_ARGS omits

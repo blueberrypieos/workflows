@@ -18,9 +18,10 @@ is by default the .dsc's Source. NAME and SLOT have only letters, digits and
 ._+- and start with a letter or digit. The names of the .dsc and of the files
 it lists follow the same rule, with ~ allowed too. --arch has only lower-case
 letters, digits and -.
-OUT is removed and made anew. It gets meta.json, trace.log, build.log, debs/,
+OUT is removed and made anew. It gets meta.json, trace.log.zst, build.log, debs/,
 cross-deps.log, files.tsv, outside.txt, kept.txt, left-out-used.txt, files-included.txt,
-tree-changes.txt and report.txt. --analyse redoes the sorting. OUT may not
+tree-changes.txt and report.txt, and built, an empty file, once the build has
+passed and its trace is about to be sorted. --analyse redoes the sorting. OUT may not
 be in ROOT/work, or be or hold ROOT, ROOT/work or the work directory.
 Neither OUT nor the work directory may hold the .dsc, a file it lists, the
 --leave-out or --keep file, ROOT, or a link on the way to one. ROOT may
@@ -97,7 +98,7 @@ import sys
 import tempfile
 from pielib.dep5 import regex as dep5
 from pielib.environment import fixed_environment
-from functools import partial
+from functools import lru_cache, partial
 from pielib.paths import traversed as _traversed
 from pielib.deb822 import dsc_fields, dsc_files, control_paragraphs
 from pielib.paths import fresh, within
@@ -261,6 +262,8 @@ def collected_debs(work, debs):
 
 def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64", build_type="b", slot=None, inputs=(),
               cross_deps=False, cross_deps_lock=None):
+    if not shutil.which("zstd"):
+        die("zstd is not installed")
     reference_archives = []
     if cross_deps_lock:
         cross_deps_lock = os.path.abspath(cross_deps_lock)
@@ -364,7 +367,7 @@ def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64
               "-e", "trace=open,openat,openat2,creat,stat,lstat,newfstatat,statx,access,faccessat,"
                     "faccessat2,readlink,readlinkat,execve,execveat,rename,renameat,renameat2,"
                     "chdir,fchdir,clone,clone3,fork,vfork",
-              "-e", "status=successful", "-o", os.path.abspath(os.path.join(out, "trace.log")), "--"]
+              "-e", "status=successful", "-o", "|exec zstd -q -1 -o " + shlex.quote(os.path.abspath(os.path.join(out, "trace.log.zst"))), "--"]
     rc = subprocess.run(in_root(root, build, strace, bind)).returncode
     sudo("cp", w + "/build.log", out + "/")
     if not UNSHARE:
@@ -397,20 +400,53 @@ def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64
         die("the build failed (rc %d); see %s/build.log" % (rc, out))
     if changes:
         die("the build changed the source tree (%d paths); see %s/tree-changes.txt" % (len(changes), out))
+    fresh(os.path.join(out, "built")).close()
 
 
-LINE = re.compile(r"^(\d+)<(.*?)> (\w+)\((.*)\) += (-?\d+)(?:<(.*)>)?(?: \(.*\))?$")
+CALL = r"(\w+)\((.*)\) += (-?\d+)(?:<(.*)>)?(?: \(.*\))?$"
+LINE = re.compile(r"^(\d+)<(.*?)> " + CALL)
+START = re.compile(r"(\d+)<([^>]*)> ")
+UNFINISHED = re.compile(r"^(\d+)<.*?> .* <unfinished \.\.\.>$")
+RESUMED = re.compile(r"^(\d+)<(.*?)> <\.\.\. \w+ resumed>(.*)$")
+QUOTED = re.compile(r'(?:(?:(\w+)<([^>]*)>|(-?\d+|AT_FDCWD)), )?"((?:[^"\\]|\\.)*)"')
 
 
-def events(log):
+@lru_cache(1 << 16)
+def call_fields(text, match=re.compile(CALL).match):
+    m = match(text)
+    return m and m.groups()
+
+
+@lru_cache(1 << 16)
+def quoted(args):
+    return [m.groups() for m in QUOTED.finditer(args)]
+
+
+def trace_lines(log):
+    if not os.path.isfile(log):
+        die("%s is missing; trace the build again" % log)
+    with subprocess.Popen(["zstd", "-dcq", "--", log], stdout=subprocess.PIPE, text=True, errors="replace") as p:
+        yield from p.stdout
+    if p.returncode != 0:
+        die("%s is not complete; trace the build again" % log)
+
+
+def events(lines):
     pending = {}
-    for line in open(log, errors="replace"):
+    for line in lines:
         line = line.rstrip("\n")
-        m = re.match(r"^(\d+)<.*?> .* <unfinished \.\.\.>$", line)
+        # Most lines repeat a call that was seen before, after another process id.
+        m = START.match(line)
+        if m and not line.endswith(" <unfinished ...>"):
+            fields = call_fields(line[m.end():])
+            if fields:
+                yield m.groups() + fields
+                continue
+        m = UNFINISHED.match(line)
         if m:
             pending[m.group(1)] = line[:-len(" <unfinished ...>")]
             continue
-        m = re.match(r"^(\d+)<(.*?)> <\.\.\. \w+ resumed>(.*)$", line)
+        m = RESUMED.match(line)
         if m:
             line = pending.pop(m.group(1), "") + m.group(3)
         m = LINE.match(line)
@@ -440,16 +476,15 @@ def analyse(out, leave_out=None, maps=(), scope=(), keep=None):
     cwd = {}
 
     def resolve(args, pid=None, nth=0):
-        found = list(re.finditer(r'(?:(?:(\w+)<([^>]*)>|(-?\d+|AT_FDCWD)), )?"((?:[^"\\]|\\.)*)"', args))
+        found = quoted(args)
         if len(found) <= nth:
             return None
-        m = found[nth]
-        base, name = m.group(2), m.group(4)
+        _, base, number, name = found[nth]
         if name.startswith("/"):
             return os.path.normpath(name)
         if base:
             return chroot_path(os.path.join(base, name))
-        if m.group(3) is None and pid in cwd:
+        if number is None and pid in cwd:
             return os.path.normpath(os.path.join(cwd[pid], name))
         return None
 
@@ -515,7 +550,7 @@ def analyse(out, leave_out=None, maps=(), scope=(), keep=None):
         replaced.add(path)
         ever_replaced.add(path)
 
-    for pid, comm, call, args, ret, decoded in events(os.path.join(out, "trace.log")):
+    for pid, comm, call, args, ret, decoded in events(trace_lines(os.path.join(out, "trace.log.zst"))):
         comm = exe.get(pid, comm)
         pid_comm[pid] = comm
         at = re.search(r"AT_FDCWD<([^>]*)>", args)

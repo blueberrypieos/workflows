@@ -75,8 +75,10 @@ hd=$HD tools=$TOOLS out=$OUT
 
 @pytest.mark.parametrize('mode', ['CHECK_ONLY', 'RESUME'])
 @pytest.mark.parametrize('recorded', [(False, False), (False, True), (True, False), (True, True)])
-def test_reused_traces_require_private_mounts(tmp_path, mode, recorded):
+@pytest.mark.parametrize('damage', ['', 'cut', 'missing'])
+def test_reused_traces_require_private_mounts(tmp_path, mode, recorded, damage):
     import json
+    trace = subprocess.run(['zstd', '-q'], input=b'trace\n', capture_output=True, check=True).stdout
     for side, current in zip(('F', 'R'), recorded):
         out = tmp_path / ('test-t' + side)
         out.mkdir()
@@ -84,6 +86,8 @@ def test_reused_traces_require_private_mounts(tmp_path, mode, recorded):
         if current:
             metadata['private_tmpfs'] = {'/tmp': '1777', '/var/tmp': '1777', '/run': '755'}
         (out / 'meta.json').write_text(json.dumps(metadata))
+        if damage != 'missing':
+            (out / 'trace.log.zst').write_bytes(trace[:-2] if damage == 'cut' else trace)
     (tmp_path / 'test-commit.txt').write_text('test-head\n')
     source = (TOOLS / 'pie-prove').read_text()
     block = source[source.index('resume= checkonly='):source.index('# The full and reduced builds use separate slots')]
@@ -94,7 +98,11 @@ def test_reused_traces_require_private_mounts(tmp_path, mode, recorded):
                                      PIE_PROVE_RESUME='1' if mode == 'RESUME' else '',
                                      PIE_PROVE_SOURCES=''), capture_output=True, text=True, timeout=5)
     accepted = all(recorded) if mode == 'CHECK_ONLY' else recorded[0]
-    if accepted:
+    if accepted and damage:
+        assert result.returncode != 0
+        assert result.stdout == ''
+        assert 'test-tF has no complete trace.log.zst' in result.stderr
+    elif accepted:
         assert result.returncode == 0, result.stderr
         assert result.stdout == 'REUSE_ACCEPTED\n'
     else:
@@ -362,6 +370,51 @@ hd=$OUT/hd tools=$TOOLS out=$OUT
     assert (result.returncode != 0) == mismatch, result.stderr
     if mismatch:
         assert 'example' in result.stderr and 'different' in result.stderr
+
+
+@pytest.mark.parametrize('failure', ['', 'build', 'sorting'])
+def test_locked_proof_builds_reduced_beside_the_sorting(tmp_path, failure):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'pielib').symlink_to(TOOLS / 'pielib', target_is_directory=True)
+    script = tools / 'pie-trace'
+    script.write_text('''#!/bin/bash
+set -eu
+if [[ " $* " == *" --slot F "* ]]; then
+    mkdir "$OUT/test-tF"
+    printf 'host\\texample\\tdarwin-arm64\\t1\\t%s\\n' "$SHA" > "$OUT/test-tF/cross-deps.lock"
+    [ "$FAILURE" != build ] || exit 1
+    touch "$OUT/test-tF/built"
+    for _ in $(seq 500); do [ ! -e "$OUT/reduced-started" ] || break; sleep 0.01; done
+    [ -e "$OUT/reduced-started" ]
+    [ "$FAILURE" != sorting ] || exit 1
+    touch "$OUT/sorted"
+else
+    touch "$OUT/reduced-started"
+    mkdir "$OUT/test-tR"
+    cp "$OUT/test-tF/cross-deps.lock" "$OUT/test-tR/cross-deps.lock"
+    if [ "$FAILURE" = sorting ]; then sleep 30; touch "$OUT/reduced-ended"; fi
+fi
+''')
+    script.chmod(0o755)
+    source = (TOOLS / 'pie-prove').read_text()
+    block = source[source.index('fpid=\n'):source.index('if [ -n "$resume" ]; then\n\t# The full')]
+    setup = '''set -euo pipefail
+cleanup_root() { :; }
+name=test src=test ver=1 jobs=1
+root=/unused
+checkonly= resume=
+leave=() trace_args=(--cross-deps)
+hd=$OUT/hd tools=$TOOLS out=$OUT
+'''
+    result = subprocess.run(['bash', '-c', setup + block + '\ntest -e "$OUT/sorted" && echo ACCEPTED'],
+                            capture_output=True, text=True, timeout=20,
+                            env=dict(os.environ, OUT=str(tmp_path), TOOLS=str(tools), FAILURE=failure,
+                                     SHA=hashlib.sha256(b'dep').hexdigest()))
+    assert (result.returncode != 0) == bool(failure), result.stderr
+    assert ('ACCEPTED' in result.stdout) == (not failure)
+    assert (tmp_path / 'reduced-started').exists() == (failure != 'build')
+    assert not (tmp_path / 'reduced-ended').exists()
 
 
 @pytest.mark.parametrize('mode', ['check', 'resume'])
