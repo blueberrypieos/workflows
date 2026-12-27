@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   build:
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v17
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v18
   attest:
     needs: build
     if: >-
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v17
+    uses: blueberrypieos/workflows/.github/workflows/attest.yml@v18
     with:
       artifact: ${{ needs.build.outputs.artifact }}
   release:
@@ -38,7 +38,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: blueberrypieos/workflows/.github/workflows/release.yml@v17
+    uses: blueberrypieos/workflows/.github/workflows/release.yml@v18
     with:
       artifact: ${{ needs.build.outputs.artifact }}
 ```
@@ -127,7 +127,7 @@ A port that needs darwin-arm64 packages or PIE build tools passes the
 ports' apt repository to its `build` job.
 
 ```yaml
-    uses: blueberrypieos/workflows/.github/workflows/build.yml@v17
+    uses: blueberrypieos/workflows/.github/workflows/build.yml@v18
     with:
       ports-repository: https://example.org/debian blueberry-pie-os
       ports-keyring-url: https://example.org/debian/repository.key
@@ -246,8 +246,8 @@ Debian control and source metadata use python-debian. The shell entry
 points start with bash -p and set their own environment.
 Only `pie-clean-matrix-cases` is copied into a chroot. It is standalone.
 
-Run `pytest-3` from this checkout. Tests need python3-pytest and
-python3-debian. The signed archive tests use apt and sq.
+Run `pytest-3` from this checkout. Tests need python3-pytest,
+python3-debian, strace and zstd. The signed archive tests use apt and sq.
 Set `PIE_TEST_TAGS=1` to check `WORKFLOWS_REF` against the
 release tags. That needs the tags in the checkout. CI sets it up itself. The push and pull request workflow also checks shell syntax
 and shellcheck errors.
@@ -270,11 +270,16 @@ Each trace runs in its own process group. Failure and signals terminate
 both groups and wait for the traces. Successful traces require a nonempty
 set of debs matching the build's .changes names, sizes and SHA-256 values.
 Trace metadata records the expected names. The trace is compressed with
-zstd while it is written, as trace.log.zst. A trace that is cut off is
-refused. Read one with `zstd -dc`.
+zstd while it is written, as trace.log.zst.part. It becomes trace.log.zst
+when zstd has written all of it. Metadata records its SHA-256 if the build
+passed. A trace that is empty, cut off or not the recorded one is refused.
+Read one with `zstd -dc`. pie-trace needs zstd on the host.
+Metadata also records the files that patches name and the targets of links,
+as the build left them. Sorting a trace again needs only its directory.
 Check-only and resume accept only traces that record private mounts on
-/tmp, /var/tmp and /run. Rebuild a trace that doesn't, without check-only
-or resume. All pie-source steps use the fixed environment, including
+/tmp, /var/tmp and /run and the SHA-256 of a complete trace.log.zst. Rebuild
+a trace that doesn't, without check-only or resume. That includes every
+trace.log that is not compressed. All pie-source steps use the fixed environment, including
 binary builds. DEP-5 escapes work in source filters, trace lists and
 allowed removals as they do in copyright files.
 

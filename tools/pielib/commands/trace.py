@@ -21,7 +21,10 @@ letters, digits and -.
 OUT is removed and made anew. It gets meta.json, trace.log.zst, build.log, debs/,
 cross-deps.log, files.tsv, outside.txt, kept.txt, left-out-used.txt, files-included.txt,
 tree-changes.txt and report.txt, and built, an empty file, once the build has
-passed and its trace is about to be sorted. --analyse redoes the sorting. OUT may not
+passed and its trace is about to be sorted. The trace is trace.log.zst.part until
+it is written to its end. meta.json records its SHA-256, and the patches and links
+of the source as the build left them. --analyse redoes the sorting from OUT alone,
+and refuses a trace that is empty, cut off or not the recorded one. OUT may not
 be in ROOT/work, or be or hold ROOT, ROOT/work or the work directory.
 Neither OUT nor the work directory may hold the .dsc, a file it lists, the
 --leave-out or --keep file, ROOT, or a link on the way to one. ROOT may
@@ -102,7 +105,7 @@ from functools import lru_cache, partial
 from pielib.paths import traversed as _traversed
 from pielib.deb822 import dsc_fields, dsc_files, control_paragraphs
 from pielib.paths import fresh, within
-from pielib.proof import PRIVATE_TMPFS
+from pielib.proof import PRIVATE_TMPFS, TRACE_LOG, complete_trace, trace_digest
 from pielib.cross_lock import check_lock, read_lock
 
 
@@ -230,6 +233,29 @@ def tree_state(src):
     if unhashed:
         die("the snapshot of %s has no sha256 for %s" % (src, ", ".join(unhashed[:5])))
     return state
+
+
+def source_inputs(src, members):
+    patched = set()
+    series = os.path.join(src, "debian", "patches", "series")
+    if os.path.exists(series):
+        for line in open(series):
+            p = line.split("#", 1)[0].split()
+            if p:
+                text = open(os.path.join(os.path.dirname(series), p[0]), errors="replace").read()
+                patched.update(m.group(1) for m in re.finditer(r"^\+\+\+ \S+?/(\S+)", text, re.M) if m.group(1) in members)
+    links = {m: os.readlink(os.path.join(src, m)) for m, kind in members.items()
+             if kind == "l" and os.path.islink(os.path.join(src, m))}
+    return {"patched": sorted(patched), "links": links}
+
+
+def strace_command(out):
+    log = shlex.quote(os.path.join(os.path.abspath(out), TRACE_LOG))
+    return ["strace", "-f", "-qq", "-y", "-Y", "--seccomp-bpf", "-s", "4096",
+            "-e", "trace=open,openat,openat2,creat,stat,lstat,newfstatat,statx,access,faccessat,"
+                  "faccessat2,readlink,readlinkat,execve,execveat,rename,renameat,renameat2,"
+                  "chdir,fchdir,clone,clone3,fork,vfork",
+            "-e", "status=successful", "-o", "|setpriv --pdeathsig KILL zstd -q -1 -o %s.part && mv %s.part %s" % (log, log, log), "--"]
 
 
 def check_name(what, v):
@@ -363,12 +389,7 @@ def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64
     build = "cd %s/src && %s%sdpkg-buildpackage %s-%s -us -uc -j%d%s > ../build.log 2>&1" % (
         inside, cross, "PIE_FULL_SOURCE=1 " if full else "", "" if arch == "host" else "-a %s " % shlex.quote(arch),
         build_type, jobs, " -d" if nodeps or cross_deps else "")
-    strace = ["strace", "-f", "-qq", "-y", "-Y", "--seccomp-bpf", "-s", "4096",
-              "-e", "trace=open,openat,openat2,creat,stat,lstat,newfstatat,statx,access,faccessat,"
-                    "faccessat2,readlink,readlinkat,execve,execveat,rename,renameat,renameat2,"
-                    "chdir,fchdir,clone,clone3,fork,vfork",
-              "-e", "status=successful", "-o", "|exec zstd -q -1 -o " + shlex.quote(os.path.abspath(os.path.join(out, "trace.log.zst"))), "--"]
-    rc = subprocess.run(in_root(root, build, strace, bind)).returncode
+    rc = subprocess.run(in_root(root, build, strace_command(out), bind)).returncode
     sudo("cp", w + "/build.log", out + "/")
     if not UNSHARE:
         sudo("chown", "-R", "%d:%d" % (os.getuid(), os.getgid()), out)
@@ -384,22 +405,33 @@ def run_trace(root, dsc, out, jobs, nodeps, name, full=False, arch="darwin-arm64
         except FileNotFoundError:
             atimes[path] = None
 
+    recorded = unread = None
+    if rc == 0:
+        try:
+            recorded = source_inputs(w + "/src", members)
+        except OSError as e:
+            unread = e
     after = tree_state(w + "/src")
     changes = ["%s %s" % ("+" if p not in before else "-" if p not in after else "~", p[2:] or ".")
                for p in sorted(set(before) | set(after)) if before.get(p) != after.get(p)]
     with fresh(os.path.join(out, "tree-changes.txt")) as f:
         f.write("".join(c + "\n" for c in changes))
+    digest = trace_digest(out) if recorded else None
     json.dump({"root": root, "inside": inside, "host": w, "dsc": os.path.abspath(dsc),
                "dsc_sha256": dsc_sha256, "src": src, "version": version,
                "rc": rc, "members": members, "orig_debian": orig_debian, "atimes": atimes,
                "tree_changes": len(changes), "expected_debs": expected_debs,
-               "cross_deps": bool(cross_deps),
+               "cross_deps": bool(cross_deps), "source_inputs": recorded, "trace_sha256": digest,
                "private_tmpfs": PRIVATE_TMPFS if rc == 0 else None},
               fresh(os.path.join(out, "meta.json")))
     if rc != 0:
         die("the build failed (rc %d); see %s/build.log" % (rc, out))
     if changes:
         die("the build changed the source tree (%d paths); see %s/tree-changes.txt" % (len(changes), out))
+    if unread:
+        die("a patch of the source can't be read after the build: %s" % unread)
+    if not digest:
+        die("the trace was not written to its end; trace the build again")
     fresh(os.path.join(out, "built")).close()
 
 
@@ -413,7 +445,7 @@ QUOTED = re.compile(r'(?:(?:(\w+)<([^>]*)>|(-?\d+|AT_FDCWD)), )?"((?:[^"\\]|\\.)
 
 @lru_cache(1 << 16)
 def call_fields(text, match=re.compile(CALL).match):
-    m = match(text)
+    m = None if " resumed>" in text else match(text)
     return m and m.groups()
 
 
@@ -426,8 +458,10 @@ def trace_lines(log):
     if not os.path.isfile(log):
         die("%s is missing; trace the build again" % log)
     with subprocess.Popen(["zstd", "-dcq", "--", log], stdout=subprocess.PIPE, text=True, errors="replace") as p:
-        yield from p.stdout
-    if p.returncode != 0:
+        line = ""
+        for line in p.stdout:
+            yield line
+    if p.returncode != 0 or not line.endswith("\n"):
         die("%s is not complete; trace the build again" % log)
 
 
@@ -458,9 +492,9 @@ def analyse(out, leave_out=None, maps=(), scope=(), keep=None):
     if os.path.islink(out) or not os.path.isdir(out):
         die("%s is not a directory, or is a link" % out)
     meta = json.load(open(os.path.join(out, "meta.json")))
+    if not complete_trace(out, meta):
+        die("%s has no complete %s; trace the build again" % (out, TRACE_LOG))
     root, tree = meta["root"].rstrip("/"), meta["inside"] + "/src"
-
-    host = meta.get("host", root + meta["inside"]) + "/src"
     members = meta["members"]
     copies = []
     for m in maps:
@@ -550,7 +584,7 @@ def analyse(out, leave_out=None, maps=(), scope=(), keep=None):
         replaced.add(path)
         ever_replaced.add(path)
 
-    for pid, comm, call, args, ret, decoded in events(trace_lines(os.path.join(out, "trace.log.zst"))):
+    for pid, comm, call, args, ret, decoded in events(trace_lines(os.path.join(out, TRACE_LOG))):
         comm = exe.get(pid, comm)
         pid_comm[pid] = comm
         at = re.search(r"AT_FDCWD<([^>]*)>", args)
@@ -703,23 +737,11 @@ def analyse(out, leave_out=None, maps=(), scope=(), keep=None):
     if keep:
         pats = [dep5(l.split("#", 1)[0].strip()) for l in open(keep) if l.split("#", 1)[0].strip()]
         kept |= {m for m in members if any(p.match(m) for p in pats)}
-    patched = set()
-    debian = os.path.join(host, "debian", "patches", "series")
-    if os.path.exists(debian):
-        for line in open(debian):
-            p = line.split("#", 1)[0].split()
-            if p:
-                text = open(os.path.join(os.path.dirname(debian), p[0]), errors="replace").read()
-                for mm in re.finditer(r"^\+\+\+ \S+?/(\S+)", text, re.M):
-                    if mm.group(1) in members:
-                        patched.add(mm.group(1))
+    patched = set(meta["source_inputs"]["patched"])
     kept |= patched
-    for m, kind in members.items():
-        if kind == "l":
-            target = os.path.normpath(os.path.join(os.path.dirname(m), os.readlink(host + "/" + m))) \
-                if os.path.islink(host + "/" + m) else None
-            if target in kept:
-                kept.add(m)
+    for m, target in meta["source_inputs"]["links"].items():
+        if os.path.normpath(os.path.join(os.path.dirname(m), target)) in kept:
+            kept.add(m)
     dirs = {os.path.dirname(k) for k in kept}
     for m in members:
         if LICENCE.match(os.path.basename(m)):

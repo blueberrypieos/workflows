@@ -20,6 +20,7 @@ FIELDS = ('openat', AT + ', "a.h", O_RDONLY', '3', '/work/src/a.h')
     (['10<sort> ???(11<cc> ' + OPEN], [('10', 'sort> ???(11<cc') + FIELDS]),
     (['10<cc> access("x", R_OK) = 0', '10<cc> clone(flags) = 12 (0xc)'],
      [('10', 'cc', 'access', '"x", R_OK', '0', None), ('10', 'cc', 'clone', 'flags', '12', None)]),
+    (['10<cc> rename("d> <... openat resumed>/../x", "/work/src/x") = 0', '10<cc> ' + OPEN], [('10', 'cc') + FIELDS]),
     (['', '10<cc> +++ exited with 0 +++', '10<cc> <... openat resumed>) = 3'], []),
 ])
 def test_events(tool, lines, expected):
@@ -38,7 +39,7 @@ def test_trace_lines(tool, tmp_path):
     assert list(trace['trace_lines'](str(log))) == ['one\n', 'two \ufffd\n']
 
 
-@pytest.mark.parametrize('damage', ['cut', 'empty', 'missing', 'text'])
+@pytest.mark.parametrize('damage', ['cut', 'empty', 'missing', 'text', 'nothing', 'torn'])
 def test_incomplete_trace_is_refused(tool, tmp_path, damage):
     trace = tool('trace')
     log = tmp_path / 'trace.log.zst'
@@ -47,6 +48,10 @@ def test_incomplete_trace_is_refused(tool, tmp_path, damage):
         log.write_bytes(log.read_bytes()[:-3])
     elif damage == 'empty':
         log.write_bytes(b'')
+    elif damage == 'nothing':
+        compressed(log, b'')
+    elif damage == 'torn':
+        compressed(log, ('10<cc> ' + OPEN + '\n10<cc> openat(').encode())
     elif damage == 'text':
         log.write_text('10<cc> ' + OPEN + '\n')
     with pytest.raises(SystemExit, match='trace the build again'):

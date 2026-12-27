@@ -107,6 +107,7 @@ def test_compilation_cannot_read_sibling_recorder(tool, monkeypatch, tmp_path, c
                 assert not list(root.rglob('evidence'))
                 observed.set()
             (work / 'build.log').write_text('build output')
+            (tmp_path / side / 'trace.log.zst').write_bytes(b'trace')
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setitem(namespace, 'dsc_fields', lambda path: ('test', '1', []))

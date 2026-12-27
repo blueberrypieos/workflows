@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 The Blueberry Pie OS Authors
+import hashlib
 from pathlib import Path
 import subprocess
 
@@ -45,7 +46,12 @@ def test_trace_records_private_mounts(tool, monkeypatch, tmp_path, build_rc, cha
     monkeypatch.setitem(namespace, 'dsc_fields', lambda path: ('test', '1', []))
     monkeypatch.setitem(namespace, 'sudo', lambda *args, **kw: None)
     monkeypatch.setitem(namespace, 'sh', lambda *args, **kw: None)
-    monkeypatch.setattr(namespace['subprocess'], 'run', lambda *args, **kw: commands.append(args[0]) or SimpleNamespace(returncode=build_rc))
+    def external(command, **kwargs):
+        commands.append(command)
+        if 'strace' in command:
+            (out / 'trace.log.zst').write_bytes(b'trace')
+        return SimpleNamespace(returncode=build_rc)
+    monkeypatch.setattr(namespace['subprocess'], 'run', external)
     monkeypatch.setitem(namespace, 'tree_state', lambda path: states.pop(0))
     monkeypatch.setitem(namespace, 'orig_members', lambda *args: ({}, []))
     monkeypatch.setitem(namespace, 'collected_debs', lambda *args: ['test.deb'])
@@ -61,19 +67,21 @@ def test_trace_records_private_mounts(tool, monkeypatch, tmp_path, build_rc, cha
     strace = commands[-1][commands[-1].index('strace'):]
     writer = strace[strace.index('-o') + 1]
     import shlex
-    assert shlex.split(writer) == ['|exec', 'zstd', '-q', '-1', '-o', str(out / 'trace.log.zst')]
+    log = str(out / 'trace.log.zst')
+    assert shlex.split(writer) == ['|setpriv', '--pdeathsig', 'KILL', 'zstd', '-q', '-1', '-o', log + '.part', '&&', 'mv', log + '.part', log]
     metadata = json.loads((out / 'meta.json').read_text())
     if build_rc:
         assert not metadata.get('private_tmpfs')
+        assert metadata['trace_sha256'] is None
     else:
         assert metadata['private_tmpfs'] == {'/tmp': '1777', '/var/tmp': '1777', '/run': '755'}
+        assert metadata['trace_sha256'] == hashlib.sha256(b'trace').hexdigest()
 
 
 @pytest.mark.parametrize('unshare', [False, True])
 @pytest.mark.parametrize('different', [False, True])
 @pytest.mark.parametrize('native_reference', [False, True])
 def test_dependency_capture_precedes_compilation_under_lock(tool, monkeypatch, tmp_path, unshare, different, native_reference):
-    import hashlib
     import json
     import shutil
     from types import SimpleNamespace
@@ -141,6 +149,7 @@ def test_dependency_capture_precedes_compilation_under_lock(tool, monkeypatch, t
         else:
             assert events == ['resolved'] + ([] if unshare else ['owned']) + ['exported', 'captured']
             assert json.loads((out / 'cross-deps/receipt.json').read_text()) == {'captured': True}
+            (out / 'trace.log.zst').write_bytes(b'trace')
             events.append('compiled')
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(namespace['subprocess'], 'run', external)
@@ -205,6 +214,7 @@ def test_build_parent_excludes_recorder_artifacts(tool, monkeypatch, tmp_path, r
         else:
             snapshots.append(sorted(p.name for p in work.iterdir()))
             (work / 'build.log').write_text('build output')
+            (out / 'trace.log.zst').write_bytes(b'trace')
         return SimpleNamespace(returncode=0)
     monkeypatch.setitem(namespace, 'dsc_fields', lambda path: ('test', '1', []))
     monkeypatch.setitem(namespace, 'sudo', sudo)

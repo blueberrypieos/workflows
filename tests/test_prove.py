@@ -4,6 +4,7 @@ import os
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import shlex
@@ -75,19 +76,26 @@ hd=$HD tools=$TOOLS out=$OUT
 
 @pytest.mark.parametrize('mode', ['CHECK_ONLY', 'RESUME'])
 @pytest.mark.parametrize('recorded', [(False, False), (False, True), (True, False), (True, True)])
-@pytest.mark.parametrize('damage', ['', 'cut', 'missing'])
+@pytest.mark.parametrize('damage', ['', 'cut', 'missing', 'empty', 'shorter', 'unrecorded', 'recorded empty', 'recorded torn'])
 def test_reused_traces_require_private_mounts(tmp_path, mode, recorded, damage):
     import json
-    trace = subprocess.run(['zstd', '-q'], input=b'trace\n', capture_output=True, check=True).stdout
+    def compressed(text):
+        return subprocess.run(['zstd', '-q'], input=text, capture_output=True, check=True).stdout
+    trace = compressed(b'trace\nend\n')
+    damaged = {'cut': trace[:-2], 'empty': compressed(b''), 'shorter': compressed(b'trace\n'),
+               'recorded empty': compressed(b''), 'recorded torn': compressed(b'trace\nen')}
     for side, current in zip(('F', 'R'), recorded):
         out = tmp_path / ('test-t' + side)
         out.mkdir()
         metadata = {'expected_debs': ['test.deb']}
+        if damage != 'unrecorded':
+            metadata['trace_sha256'] = hashlib.sha256(
+                damaged[damage] if damage.startswith('recorded') else trace).hexdigest()
         if current:
             metadata['private_tmpfs'] = {'/tmp': '1777', '/var/tmp': '1777', '/run': '755'}
         (out / 'meta.json').write_text(json.dumps(metadata))
         if damage != 'missing':
-            (out / 'trace.log.zst').write_bytes(trace[:-2] if damage == 'cut' else trace)
+            (out / 'trace.log.zst').write_bytes(damaged.get(damage, trace))
     (tmp_path / 'test-commit.txt').write_text('test-head\n')
     source = (TOOLS / 'pie-prove').read_text()
     block = source[source.index('resume= checkonly='):source.index('# The full and reduced builds use separate slots')]
@@ -414,6 +422,58 @@ hd=$OUT/hd tools=$TOOLS out=$OUT
     assert (result.returncode != 0) == bool(failure), result.stderr
     assert ('ACCEPTED' in result.stdout) == (not failure)
     assert (tmp_path / 'reduced-started').exists() == (failure != 'build')
+    assert not (tmp_path / 'reduced-ended').exists()
+
+
+@pytest.mark.parametrize('start', ['late', 'stopped'])
+def test_failed_sorting_stops_a_reduced_build_without_its_group(tmp_path, start):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'pielib').symlink_to(TOOLS / 'pielib', target_is_directory=True)
+    script = tools / 'pie-trace'
+    script.write_text('''#!/bin/bash
+set -eu
+if [[ " $* " == *" --slot F "* ]]; then
+    mkdir "$OUT/test-tF"
+    : > "$OUT/test-tF/cross-deps.lock"
+    touch "$OUT/test-tF/built"
+    sleep 30 &
+    echo $! > "$OUT/left"
+    until [ -e "$OUT/reduced-launched" ]; do sleep 0.01; done
+    exit 1
+fi
+sleep 3
+touch "$OUT/reduced-ended"
+''')
+    script.chmod(0o755)
+    late = tools / 'setsid'
+    late.write_text('''#!/bin/bash
+if [[ " $* " == *" --slot R "* ]]; then
+    touch "$OUT/reduced-launched"
+    [ "$START" != stopped ] || kill -STOP $$
+    sleep 0.5
+fi
+exec "$SETSID" "$@"
+''')
+    late.chmod(0o755)
+    source = (TOOLS / 'pie-prove').read_text()
+    block = source[source.index('fpid=\n'):source.index('if [ -n "$resume" ]; then\n\t# The full')]
+    setup = '''set -euo pipefail
+cleanup_root() { echo "full=$fpid reduced=${rpid:+set}"; }
+name=test src=test ver=1 jobs=1
+root=/unused
+checkonly= resume=
+leave=() trace_args=(--cross-deps)
+hd=$OUT/hd tools=$TOOLS out=$OUT
+'''
+    result = subprocess.run(['bash', '-c', setup + block], capture_output=True, text=True, timeout=20,
+                            env=dict(os.environ, OUT=str(tmp_path), TOOLS=str(tools), START=start, SETSID=shutil.which('setsid'),
+                                     PATH=str(tools) + os.pathsep + os.environ['PATH']))
+    assert result.returncode != 0
+    assert result.stdout == 'full= reduced=set\n'
+    left = Path('/proc/%s/stat' % (tmp_path / 'left').read_text().strip())
+    assert not left.exists() or left.read_text().split()[2] == 'Z'
+    assert (tmp_path / 'reduced-launched').exists()
     assert not (tmp_path / 'reduced-ended').exists()
 
 
